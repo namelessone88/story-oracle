@@ -2083,7 +2083,7 @@ const ENABLE_CUSTOM_PERSONAS = true;
 // —— 更新提醒（1.38.0）——
 // SO_VERSION 是代码内唯一版本号，必须与 manifest.json 的 version 完全一致——update-check.test.mjs
 // 有失配即红的漂移钉（发版清单：两处一起 bump）。
-const SO_VERSION = '2.4.0';
+const SO_VERSION = '2.5.1';
 // 更新提醒总开关。false → 设置面板不渲染「更新」组、开窗不检查、红点绘制器与一键更新 no-op、
 // 绑定/回填跳过——字节级零行为变化。运行期另有 opt-out 设置 updAutoCheck（默认开）。
 const ENABLE_UPDATE_CHECK = true;
@@ -5614,6 +5614,10 @@ const THEATER_PARK_KEYS = [
     ...(ENABLE_THR_WEIYU_TELL && ENABLE_THR_WEIYU && ENABLE_THEATER ? ['storyOracle_weiyuNote'] : []),
 ];
 const THEATER_PARK_PREFIXES = ['customDepthWI', 'customWIOutlet_'];
+// 主线拥有的那几趟（主线拥有的场景 / 💬 微谕读故事的请求，2026-11-29 Prince）在实时路上【不】挪开的键（引擎选项 parkKeep）：小白X 的剧情总结
+// 是主线的记忆、属于这条时间线（同柏宝书那几格，本来就没挪）。IF 的各趟照旧挪开（另一条时间线，主线的总结可能写到分出之后的事）。
+// '1_memory'（ST 自带的总结）这一次没动，仍在表里挪开。字面量同 THEATER_PARK_KEYS 的理由；theater-weiyu-story.test.mjs 钉它与 LWB_EXT_PROMPT_KEY 同值。
+const THEATER_PARK_MAIN_KEEP = ['LittleWhiteBox_StorySummary'];
 // 把 registry（ST 的 extension_prompts 对象）里命中 keys（精确）或 THEATER_PARK_PREFIXES（前缀）的
 // 【自有】键挪进私有暂存，返回 restore()：只放回【本次挪走的】且【此刻不存在】的键（别人这期间写进去的值优先），幂等。
 // keys 缺省（非数组）= THEATER_PARK_KEYS。
@@ -7908,7 +7912,9 @@ async function soThrRunPresetPath(o, ctx, mods, run, undo, guard, emitDelta, tra
     // customDepthWI* / customWIOutlet_* 键。本趟自己登记的这种键不见了（或被重写）= 挪开期间 ST 已经冲刷过 → 主线那些前缀键不再放回；
     // 🎬 新路另认让路的原因：主线这一趟结束（GENERATION_ENDED / 主线类型的 MESSAGE_RECEIVED）= ST 已经或马上冲刷（att.wiFlushed）。
     let wiFlushed = false;
-    const restoreParked = soThrParkPrompts(reg, (Array.isArray(o.parkExtra) && o.parkExtra.length) ? THEATER_PARK_KEYS.concat(o.parkExtra) : THEATER_PARK_KEYS);   // 🎚 parkExtra：只这一趟多挪的精确键
+    // 🎬 parkKeep（只有主线拥有的场景 / 💬 微谕读故事的请求传，soThrSceneOpts）：这几个精确键这一趟不挪（parkExtra 里点名的照挪）。没给 = 今天这一行。
+    const parkList = (Array.isArray(o.parkKeep) && o.parkKeep.length) ? THEATER_PARK_KEYS.filter((k) => !o.parkKeep.includes(k)) : THEATER_PARK_KEYS;
+    const restoreParked = soThrParkPrompts(reg, (Array.isArray(o.parkExtra) && o.parkExtra.length) ? parkList.concat(o.parkExtra) : parkList);   // 🎚 parkExtra：只这一趟多挪的精确键
     undo.push(() => { restoreParked({ skipPrefixed: wiFlushed || !!(att && att.wiFlushed) }); trace('restore'); });
     tr('park');
     const own = soThrRegisterOwnWI(reg, wiRes, sc, ctx);
@@ -8490,12 +8496,62 @@ const THEATER_EMPTY_REPLY = '（空回复——这一轮没有拿到正文）';
 let soThrSendSeq = 0;
 // PURE-ish：主聊天里可喂给叙事者的楼（非系统楼，旧→新），正文剥掉 MVU 等机制块。
 // 🎬 mainFloor（数字）= 只看 chat.slice(0, mainFloor)（主线正在写的那一楼及其后面不喂）；不传 = 今天。
-function soThrHistoryFromMain(ctx, mainFloor) {
+// story（可选，= soThrStoryOpts 的结果 { rx, hidden }；只给神谕路）——与 buildTranscriptTurns 同口径：
+//   · hidden 真 =「读取隐藏楼层」：隐藏楼层（is_system）也喂（messageVisibleForTranscript）；
+//   · rx（ST 正则引擎）= 每楼先过 ST 的提示词正则、再剥机制块（USER_INPUT / AI_OUTPUT、isPrompt:true、depth = 距这份历史里最新一楼的楼数，
+//     最新 = 0）。某楼的正则抛错 / 回的不是字符串 = 那一楼用原文（整份历史只 warn 一次）。
+// 不传 / null = 今天（不含隐藏楼层、不过正则）。
+function soThrHistoryFromMain(ctx, mainFloor, story) {
+    return soThrMainRows(ctx, mainFloor, story).map((r) => ({ role: r.role, name: r.name, text: r.text }));
+}
+// 同一份读法、每楼多带它在 ctx.chat 里的下标 n（{ n, role, name, text }）。💬 微谕的多楼同步分隔线（soThrWeiyuSyncWindow）和找人的楼层核对
+//（soThrWeiyuFindSource）都经它读：与发出去的历史逐字节同一份（2026-11-29：不再各自手抄一遍规矩）。
+function soThrMainRows(ctx, mainFloor, story) {
     let chat = (ctx && Array.isArray(ctx.chat)) ? ctx.chat : [];
     if (typeof mainFloor === 'number' && Number.isFinite(mainFloor)) chat = chat.slice(0, Math.max(0, Math.floor(mainFloor)));
-    return chat
-        .filter((m) => m && !m.is_system && typeof m.mes === 'string')
-        .map((m) => ({ role: m.is_user ? 'user' : 'assistant', name: typeof m.name === 'string' ? m.name : '', text: stripMechanismBlocks(m.mes) }));
+    const hidden = !!(story && story.hidden);
+    const list = chat.map((m, n) => ({ m, n })).filter((x) => messageVisibleForTranscript(x.m, hidden));   // 数组由 chat 派生（同今天的 filter / map）
+    const rx = story ? story.rx : null;
+    const useRx = !!rx && typeof rx.getRegexedString === 'function';
+    const pl = (useRx && rx.regex_placement) ? rx.regex_placement : THEATER_REGEX_PLACEMENT;
+    let warned = false;
+    return list.map(({ m, n }, i) => {
+        let text = m.mes;
+        if (useRx) {
+            try {
+                const out = rx.getRegexedString(text, m.is_user ? pl.USER_INPUT : pl.AI_OUTPUT, { isPrompt: true, depth: list.length - 1 - i });
+                if (typeof out === 'string') text = out;
+            } catch (e) {
+                if (!warned) { warned = true; console.warn('[Story Oracle] 小剧场：一楼主线的正则出错，这一楼用原文', e); }
+            }
+        }
+        return { n, role: m.is_user ? 'user' : 'assistant', name: typeof m.name === 'string' ? m.name : '', text: stripMechanismBlocks(text) };
+    });
+}
+// 🎬 小剧场神谕路读主线历史的两条设置（与别的模式一样）→ { rx, hidden } / null：
+//   · rx =「应用正则」勾着且 ST 正则引擎已载入 → 引擎（没勾 / 没载入 / 载入失败 = null = 原文，同 buildTranscriptTurns；调用方先 loadRegexEngine()）；
+//   · hidden =「读取隐藏楼层」（includeHiddenFloors）。
+// 两条都不生效 = null（= 今天的字节）。实时路（跟酒馆实时走，usePreset 真）只认 hidden → { rx: null, hidden: true } / null：它的历史由
+// soTheaterGenerate 的 soThrShapeHistory 过 ST 正则（这里再过 = 过两遍，正则不幂等）；「读取隐藏楼层」照普通聊天的实时路（soLiveHistoryRows）
+// 一样算数（2026-11-29 Prince）。💬 微谕读故事的那几种请求也经这里（soThrWeiyuReadsStory）；🗂 论坛板不走这里。
+function soThrStoryOpts(s, usePreset) {
+    if (!s) return null;
+    if (usePreset) return s.includeHiddenFloors ? { rx: null, hidden: true } : null;
+    const rx = (s.applyRegex && regexEngine && typeof regexEngine.getRegexedString === 'function') ? regexEngine : null;
+    const hidden = !!s.includeHiddenFloors;
+    return (rx || hidden) ? { rx, hidden } : null;
+}
+// 🎬 主线拥有的场景（神谕路）的三段剧情资料：运行概要 → 柏宝书 → 小白X（与普通聊天 buildSystemPrompt 同源、同序；各自的开关关 / 没内容 = 没有那一段）。
+// 放在系统提示词末尾 = 紧贴故事历史之前（普通聊天放在对话记录正前方）；宏照普通聊天展开。三段都空 = ''。
+// 不给 IF（IF 是冻结在分出楼的另一条时间线：主线的总结可能写到分出之后的事——预设路把 1_memory / 小白X 槽挪开也是这个原因）。
+function soThrStorySections(ctx) {
+    const secs = [buildSummarySection(getSummary()), buildBbsHistorySection(getBbsHistoryText()), buildLwbHistorySection(getLwbSummaryText())].filter(Boolean);
+    if (!secs.length) return '';
+    const t = secs.join('\n\n');
+    try {
+        const out = (ctx && typeof ctx.substituteParams === 'function') ? ctx.substituteParams(t) : t;
+        return typeof out === 'string' ? out : t;
+    } catch (e) { return t; }
 }
 // 本房此前的问答轮 → 引擎历史形（玩家 = name1，叙事 = name2）。
 function soThrRoomTurns(list, ctx) {
@@ -8608,7 +8664,8 @@ function soThrIfHistory(mainChat, record, roomTurns, opts) {
     const sp = record && Number.isInteger(record.split) && record.split >= 0 ? record.split : chat.length;
     // 🎬 opts.mainFloor（数字）：主线那段再截到 mainFloor 之前（主线正在写的那一楼不喂）。
     const mf = (opts && typeof opts.mainFloor === 'number' && Number.isFinite(opts.mainFloor)) ? Math.max(0, Math.floor(opts.mainFloor)) : Infinity;
-    let main = soThrHistoryFromMain({ chat: chat.slice(0, Math.min(sp, chat.length, mf)) });
+    // opts.story（神谕路：soThrStoryOpts）= 主线那段（到分出楼为止）照「应用正则」/「读取隐藏楼层」读；IF 自己的各轮不在这里过。
+    let main = soThrHistoryFromMain({ chat: chat.slice(0, Math.min(sp, chat.length, mf)) }, undefined, opts ? opts.story : undefined);
     const depth = Number(opts && opts.depth);
     if (Number.isFinite(depth) && depth > 0) main = main.slice(-depth);
     else if (opts && opts.depth === 0) main = [];   // 「读最近几楼」= 0：主线那段一楼都不带（分隔线与 IF 各轮照旧）
@@ -11030,7 +11087,7 @@ function soThrSummaryDoc(mainChat, record, turns, keepN, opts) {
     }
     const chat = Array.isArray(mainChat) ? mainChat : [];
     const sp = record && Number.isInteger(record.split) && record.split >= 0 ? Math.min(record.split, chat.length) : chat.length;
-    const main = soThrHistoryFromMain({ chat: chat.slice(0, sp) }).map((h) => line(h.name, String(h.text || '').trim())).filter((t) => t.trim());
+    const main = soThrHistoryFromMain({ chat: chat.slice(0, sp) }, undefined, o.story).map((h) => line(h.name, String(h.text || '').trim())).filter((t) => t.trim());   // o.story = soThrStoryOpts
     if (!main.length && !fresh.length) return { text: '', coveredThrough: null };
     const premise = record && typeof record.premise === 'string' ? record.premise : '';
     return { text: main.concat([THEATER_IF_DIVIDER(premise)], ifLines).join('\n\n'), coveredThrough: lastId == null ? 0 : lastId };
@@ -11054,6 +11111,7 @@ async function soThrSummarize(fileId) {
     if (!key) { say(SO_KB_NO_CHAR); return false; }
     const dlg = await soOpenBigSummaryDialog();   // 顺带把这个角色的知识库读进缓存
     if (!dlg) return false;
+    if (getSettings().applyRegex && regexEngine === null) await loadRegexEngine();   // 主线那段过提示词正则（soThrStoryOpts）：引擎先在场
     const again = soThrSummaryBusyReason();
     if (again) { say(again); return false; }
     if (soThrVisibleIf() !== fileId || soKbCharKeyNow() !== key) return false;
@@ -11066,7 +11124,8 @@ async function soThrSummarize(fileId) {
         ? { text: entry.content, coveredThrough: Number(rec.summaryCoveredThrough) } : null;
     const ctx = getCtx();
     const keepN = soThrSummaryKeep(fileId);   // 玩家已经留得比 10 楼多 = 照他的数，总结也不碰这么多楼（不重复发）
-    const doc = soThrSummaryDoc(ctx && ctx.chat, rec, convo, keepN, { prev, name1: ctx && ctx.name1, name2: ctx && ctx.name2 });
+    const story = soThrStoryOpts(getSettings(), false);   // 资料是一整篇文档、交给大总结（不经 soThrShapeHistory）→ 只在这里过一次正则；主线那段与 IF 提示词同一份
+    const doc = soThrSummaryDoc(ctx && ctx.chat, rec, convo, keepN, story ? { prev, name1: ctx && ctx.name1, name2: ctx && ctx.name2, story } : { prev, name1: ctx && ctx.name1, name2: ctx && ctx.name2 });
     if (doc.coveredThrough == null) { soBigSumStatus(THEATER_LONG_NOTHING_NEW, false); say(THEATER_LONG_NOTHING_NEW); return false; }
     const name = soChatFileDisplayName('theater', fileId);
     const ok = await soBigSumSetDoc(doc.text, THEATER_LONG_SUMMARY_SOURCE(name), 'chat');
@@ -11557,7 +11616,8 @@ async function soThrSendRun(text, opts, opened) {
     if (!soThrParallelOn() && soThrWeiyuOn() && soWyFlight()) { addSystemNote(THEATER_WEIYU_JOIN_TEXT.busyElse); return; }   // 💬 微谕正在写：IF 这一句等它写完（输入框不动）
     const keepInput = (soThrPanelsOn() && o.keepInput === true)   // 🎬 面板：按钮发的这一句不碰输入框里玩家自己的草稿
         || (soThrConcOn() && o.keepDraft === true);   // 🎬「再试一次」时输入框里已是玩家新打的草稿：同样不碰
-    if (ENABLE_THR_FIDELITY && s.applyRegex) await loadRegexEngine();   // 🎬 回复保真：到达正则要引擎在场（与 generateReply 同款；启动预热没完成时兜底）
+    // 🎬 回复保真：到达正则要引擎在场（与 generateReply 同款；启动预热没完成时兜底）。神谕路的主线历史也要它（soThrStoryOpts）。
+    if (s.applyRegex && (ENABLE_THR_FIDELITY || !usePreset)) await loadRegexEngine();
     let rv = null;
     if (kind === 'regenerate' || kind === 'continue') {
         rv = soReplyRunStart({ kind, target: o.target });
@@ -11627,7 +11687,9 @@ async function soThrSendRun(text, opts, opened) {
     // SO 路自己拼提示词、没有预设的预算裁剪：主线只取最近 contextDepth 楼（与普通聊天同一设置）；预设路交给 ST 自己按预算裁。
     // 0 =「不读」：两条路主线都一楼不带（soThrDepthNone）。
     const depth = Number(s.contextDepth);
-    const hopts = soThrDepthNone(s.contextDepth) ? { depth: 0 } : (!usePreset && Number.isFinite(depth) && depth > 0) ? { depth } : null;
+    const hopts0 = soThrDepthNone(s.contextDepth) ? { depth: 0 } : (!usePreset && Number.isFinite(depth) && depth > 0) ? { depth } : null;
+    const story = soThrStoryOpts(s, usePreset);   // 神谕路：主线那段照「应用正则」/「读取隐藏楼层」读（实时路只认「读取隐藏楼层」：正则由引擎的 soThrShapeHistory 过一遍）
+    const hopts = story ? Object.assign({}, hopts0, { story }) : hopts0;
     // 🎬 旗开：历史交给引擎每个 attempt 按当时的 mainFloor 现算（排队可能很久；主线正在写的那一楼不喂）。
     const history = soThrConcOn()
         ? (info) => soThrIfHistory(ctx.chat, record, roomTurns, Object.assign({}, (kb && kb.summary) ? Object.assign({}, hopts, { dropMain: true }) : hopts, { mainFloor: info ? info.mainFloor : undefined }))
@@ -11870,7 +11932,8 @@ async function soThrBuildSoSystem(ctx, s, record, convoList, userText, mainFloor
     const chat = Array.isArray(ctx && ctx.chat) ? ctx.chat : [];
     let sp = record && Number.isInteger(record.split) ? Math.min(record.split, chat.length) : chat.length;
     if (typeof mainFloor === 'number' && Number.isFinite(mainFloor)) sp = Math.min(sp, Math.max(0, Math.floor(mainFloor)));
-    const frozenTail = soThrHistoryFromMain({ chat: chat.slice(0, sp) }).slice(-THEATER_WI_SCAN_FLOORS).map((h) => h.text);
+    // 只有神谕路调本函数（预设路用 THEATER_NARRATOR_SYSTEM）→ 扫描用的主线尾巴与发出去的历史同一份口径（正则 / 隐藏楼层）。
+    const frozenTail = soThrHistoryFromMain({ chat: chat.slice(0, sp) }, undefined, soThrStoryOpts(s, false)).slice(-THEATER_WI_SCAN_FLOORS).map((h) => h.text);
     const ifTail = (Array.isArray(convoList) ? convoList : [])
         .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
         .slice(-2).map((m) => stripMechanismBlocks(m.content));
@@ -14693,7 +14756,10 @@ function soThrSceneMaxTokens(s) {
     return Math.min(THEATER_SCENE_MAX_TOKENS_MAX, Math.max(THEATER_SCENE_MAX_TOKENS_MIN, n));
 }
 // 🎬 mainFloor（数字）：两条分支的主线那段都截到 mainFloor 之前；不传 = 今天。
-function soThrSceneHistory(ctx, s, owner, usePreset, mainFloor) {
+// own === true（场景首轮 / 「更多」/ 自动场景 + 💬 微谕读故事的那几种请求传）：主线那段照「应用正则」/「读取隐藏楼层」读（soThrStoryOpts；
+// 实时路只认隐藏楼层；IF 各轮不过）。🗂 论坛板（和手机的 sum）不传 = 今天的字节。
+function soThrSceneHistory(ctx, s, owner, usePreset, mainFloor, own) {
+    const story = own === true ? soThrStoryOpts(s, usePreset) : null;
     const depth = Number(s && s.contextDepth);
     const trim = (!usePreset && Number.isFinite(depth) && depth > 0) ? depth : 0;
     const none = soThrDepthNone(s && s.contextDepth);   // 0 =「不读」：两条路主线都一楼不带
@@ -14703,15 +14769,17 @@ function soThrSceneHistory(ctx, s, owner, usePreset, mainFloor) {
         if (rec) {
             const turns = soThrRoomTurns(soThrIfTurns(owner.fileId), ctx).map((t) => Object.assign({}, t, { text: stripMechanismBlocks(t.text) }));
             const ho = none ? { depth: 0 } : trim ? { depth: trim } : null;
-            return soThrIfHistory(ctx && ctx.chat, rec, turns, mfOn ? Object.assign({}, ho, { mainFloor }) : ho);
+            const hm = mfOn ? Object.assign({}, ho, { mainFloor }) : ho;
+            return soThrIfHistory(ctx && ctx.chat, rec, turns, story ? Object.assign({}, hm, { story }) : hm);
         }
     }
     if (none) return [];
-    let h = mfOn ? soThrHistoryFromMain(ctx, mainFloor) : soThrHistoryFromMain(ctx);
+    let h = mfOn ? soThrHistoryFromMain(ctx, mainFloor, story) : soThrHistoryFromMain(ctx, undefined, story);
     if (trim) h = h.slice(-trim);
     return h;
 }
-async function soThrSceneSoSystem(ctx, s, sceneSystem, history) {
+// sections === true（只有主线拥有的场景、神谕路）：末尾加上运行概要 / 柏宝书 / 小白X（soThrStorySections；都空 = 今天的字节）。
+async function soThrSceneSoSystem(ctx, s, sceneSystem, history, sections) {
     const parts = [sceneSystem];
     let card = '';
     try { card = buildCardSection(ctx); } catch (e) { card = ''; }
@@ -14723,6 +14791,7 @@ async function soThrSceneSoSystem(ctx, s, sceneSystem, history) {
         wi = (await bw(undefined, extra)) || '';   // 跟神谕自己的世界书设置；MVU 规则在 buildWorldInfo 里已经剔掉
     } catch (e) { console.warn('[Story Oracle] 小剧场：场景用的世界书读取失败', e); }
     if (wi) parts.push('=== 世界书 / 设定 ===\n' + wi);
+    if (sections === true) { const sec = soThrStorySections(ctx); if (sec) parts.push(sec); }
     return parts.join('\n\n');
 }
 // 两条路都要神谕自己的连接（与发送同一句提示；2026-11-07 Prince：预设路也用神谕的连接，usePreset 不再豁免）。回 null = 可以，字符串 = 原因。
@@ -14744,15 +14813,23 @@ function soThrSceneConnIssue(s, usePreset) {   // eslint-disable-line no-unused-
 // 一次场景调用的 opts（首轮 / 更多共用）。postReply = 回复后编排的自动场景（旧路：数组 / 字符串，同今天）。
 // 🎬 旗开、非自动场景：history / systemText 交给引擎每个 attempt 按当时的 mainFloor 现算（SO 路的世界书扫描因此在拼提示词窗口里）；
 // 预设路、主线拥有的场景：主线正在写的那一楼还没有变量 → 拼提示词那一段借主线最后一份有效变量（soThrMirrorVars），发出时还原。
-async function soThrSceneOpts(ctx, s, owner, sys, user, onDelta, postReply) {
+// own === true = 场景自己的调用（首轮 / 「更多」/ 自动场景）+ 💬 微谕读故事的那几种请求（soThrWeiyuReadsStory）：照别的模式读剧情——
+// 主线历史照「应用正则」/「读取隐藏楼层」（soThrSceneHistory；实时路只认隐藏楼层），神谕路、主线拥有的另加运行概要 / 柏宝书 / 小白X
+//（soThrSceneSoSystem；IF 拥有的场景不加）；实时路、主线拥有的 = 小白X 自己那一格不挪开（parkKeep = THEATER_PARK_MAIN_KEEP：它是主线的
+// 总结，照原样跟着走，同柏宝书那几格；IF 是另一条时间线、照旧挪开）。🗂 论坛板不传 = 今天的字节。
+async function soThrSceneOpts(ctx, s, owner, sys, user, onDelta, postReply, own) {
     const usePreset = soThrUsePreset(s, ctx);
+    const mine = own === true;
+    if (mine && !usePreset && s && s.applyRegex && regexEngine === null) await loadRegexEngine();   // 启动预热还没完成时兜底
+    const secs = mine && !(owner && owner.kind === 'if');
     const conc = soThrConcOn() && postReply !== true;
-    const historyAt = (info) => soThrSceneHistory(ctx, s, owner, usePreset, info ? info.mainFloor : undefined);
-    const history = conc ? historyAt : soThrSceneHistory(ctx, s, owner, usePreset);
-    const systemText = usePreset ? sys : conc ? (info) => soThrSceneSoSystem(ctx, s, sys, historyAt(info)) : await soThrSceneSoSystem(ctx, s, sys, history);
+    const historyAt = (info) => soThrSceneHistory(ctx, s, owner, usePreset, info ? info.mainFloor : undefined, mine);
+    const history = conc ? historyAt : soThrSceneHistory(ctx, s, owner, usePreset, undefined, mine);
+    const systemText = usePreset ? sys : conc ? (info) => soThrSceneSoSystem(ctx, s, sys, historyAt(info), secs) : await soThrSceneSoSystem(ctx, s, sys, history, secs);
     const directive = usePreset ? sys + '\n\n' + user : user;
     const opts = { history, directive, systemText, usePreset, maxTokens: soThrSceneMaxTokens(s), stripMvuRules: true, onDelta };
     Object.assign(opts, soThrPickOpts(s, usePreset));   // 🎚 小剧场自己存过挑选才有 pmPicks（没有 = 不加这个键）
+    if (secs && usePreset) opts.parkKeep = THEATER_PARK_MAIN_KEEP.slice();   // 实时路、主线拥有的：小白X 那一格照原样跟着走（不另加神谕自己的那三段——会发两遍）
     const place = usePreset ? soThrScenePlaceArm() : null;
     if (place && place.addOnly) opts.hooks = { onSettingsReady: (data) => { soThrScenePlaceLast = soThrSceneAoApply(data, THEATER_SCENE_AO_BEAT); } };
     else if (place) opts.hooks = { onSettingsReady: (data) => { soThrScenePlaceLast = soThrScenePlaceApply(data, directive, place.beat); } };
@@ -14956,7 +15033,7 @@ async function soThrSceneRun(scene, note, owner, runOpts) {
     let r = null;
     try {
         const opts = await soThrSceneOpts(ctx, s, own, soThrScenePrompt('firstSystem', scene), soThrScenePrompt('firstUser', scene, noteText),
-            (full) => { busy.chars = [...String(full || '')].length; }, ro.postReply === true && !queuedAuto);
+            (full) => { busy.chars = [...String(full || '')].length; }, ro.postReply === true && !queuedAuto, true);
         // 排队的自动场景：编排自己那一趟（ownPostReply：引擎不把编排的锁算忙）+ 编排的中断器（中断 / 新回合作废只掐这一趟）；等待盒照旧不显示（ui 只看 postReply）。
         if (ro.postReply === true) { if (queuedAuto) { opts.ownPostReply = true; opts.signal = ro.signal; } else opts.fromPostReply = true; }
         // 🎬 轮流拼（Task 10）：认下自己这一趟（重试 = 再认一次）；自动场景的调用方（runAutoScenes）经 ro.onRun 也认下它。
@@ -15228,7 +15305,7 @@ async function soThrSceneMore(sceneId, kind, target) {
         };
         try {
             const opts = await soThrSceneOpts(ctx, s, item.owner, soThrScenePrompt('moreSystem', item.scene, k),
-                soThrScenePrompt('moreUser', item.scene, soThrSceneMoreContext(item.scene, merged, k, tgt)), null);
+                soThrScenePrompt('moreUser', item.scene, soThrSceneMoreContext(item.scene, merged, k, tgt)), null, undefined, true);
             if (soThrConcOn()) { opts.onState = onState; opts.stillWanted = stillWanted; }
             if (par) opts.onRun = (run) => { fl.run = run; };   // 🎬 轮流拼（Task 10）：moreCancel 只掐这一次自己的那一趟（重试 = 再认一次）
             r = await soThrGenerateRecovered(opts, { isStale: () => fixChatKey() !== chatKey,
@@ -18212,7 +18289,7 @@ function soWyAcEdit(state, pid, f, o) {
 //   src = {floors: [{n, text}]} — the story messages the request carried (n = the chat index; the join's soThrWeiyuFindSource, read once
 //     at press time). Story prose only (the owner, 2026-11-21): a person only the card or the world book names is never listed.
 //   soWyFindEx(src, name) → {floor: n | null, text} | null — where the text mentions the name: the NEWEST floor containing it (floor null
-//     only for a floor without a usable index); text = up to THEATER_WEIYU_FIND_EX code points each side of the first occurrence, whitespace
+//     only for a floor without a usable index — null / absent n, e.g. the join's story-summary item); text = up to THEATER_WEIYU_FIND_EX code points each side of the first occurrence, whitespace
 //     flattened, … at a cut end. Occurrence = the exact name as a substring, case-insensitive (Latin letters). null = not in the sent floors.
 //   soWyAcNear(state, name) → the first living contact's / background member's name that is near this one ('' = none): one contains the
 //     other (both ≥ 2 code points), or the same length ≥ 3 with exactly one code point different (spec: ≥ 2; at 2 every pair sharing a
@@ -18261,7 +18338,7 @@ function soWyFindEx(src, name) {
         if (!soWyIsObj(f)) continue;
         const text = flat(f.text);
         const at = soWyFindAt(text, n);
-        if (at) return { floor: Number.isFinite(Number(f.n)) ? Math.floor(Number(f.n)) : null, text: cut(text, at) };
+        if (at) return { floor: f.n != null && Number.isFinite(Number(f.n)) ? Math.floor(Number(f.n)) : null, text: cut(text, at) };   // n null / absent = no floor (Number(null) is 0)
     }
     return null;
 }
@@ -35683,7 +35760,16 @@ function soThrWeiyuCanStart(o) {
     if (soThrConcOn()) return soThrCanStart({ group: st.group, running: st.running }).reason;   // 主聊天在忙 = 引擎排队，不拒
     return soThrCanStart(st).reason;
 }
+// 💬 读故事的那几种请求（2026-11-29 Prince：设置里说「处处适用」的读法也到手机——bug 修，没有开关）：开机 / 发消息 / 让他们接着聊 / 群聊 /
+// 换一批 / 剧情同步（含立即跟上、多楼同步）/ 通话 / 从故事里找人。它们经 soThrSceneOpts(…, own = true) 读主线：两条路都照「读取隐藏楼层」，
+// 神谕路另照「应用正则」（同 buildTranscriptTurns）、系统提示词末尾加运行概要 / 柏宝书 / 小白X（soThrStorySections）；实时路不挪小白X 那一格。
+// 不在表里 = 今天的字节：sum（只读手机，不带故事）、words（世界用语起名，自己的设定、不带历史），以及以后新加、还没定的种类。
+const THEATER_WEIYU_STORY_KINDS = Object.freeze(['boot', 'send', 'more', 'group', 'regen', 'sync', 'call', 'find']);
+function soThrWeiyuReadsStory(kind) { return THEATER_WEIYU_STORY_KINDS.includes(kind); }
 // 块的 deps.generate：→ { text（已清洗：思维链 / 尾巴）, finish, aborted, error }，绝不抛。ctl = { cutOff(text, finish), isStale() }（块给的）。
+// 输出上限（2026-11-29 Prince，bug 修、没有开关）：每一种请求（含起名 words、找人 find、通话）都跟小剧场的「场景输出上限」（soThrSceneMaxTokens，
+// 4096–65536、默认 16384；调低它 = 手机也跟着低——中转嫌 max_tokens 太大回 400 时玩家靠它）；块那几张按种类的表（THEATER_WEIYU_MAXTOK /
+// _CALL_TOK / _FIND_MAXTOK / _WORDS_MAXTOK）不再决定发出去的数。开机照旧 max(块给的 16384, 设置)。
 async function soThrWeiyuGenerate(req, ctl, o) {
     const rq = (req && typeof req === 'object') ? req : {};
     const c = (ctl && typeof ctl === 'object') ? ctl : {};
@@ -35701,9 +35787,9 @@ async function soThrWeiyuGenerate(req, ctl, o) {
         };
         const floor = Array.isArray(ctx && ctx.chat) ? ctx.chat.length : 0;
         const opts = rq.kind === 'words' && soThrWeiyuWordsAiOn() ? soThrWeiyuWordsOpts(rq, onDelta) : await soThrSceneOpts(ctx, s, { kind: 'main', floor }, String(rq.system == null ? '' : rq.system), String(rq.user == null ? '' : rq.user),
-            onDelta, opt.postReply === true);
+            onDelta, opt.postReply === true, soThrWeiyuReadsStory(rq.kind));   // 读故事的那几种：照「应用正则」/「读取隐藏楼层」读主线 + 三段剧情资料（2026-11-29）
         const want = Number(rq.maxTokens) > 0 ? Math.round(Number(rq.maxTokens)) : 0;
-        opts.maxTokens = rq.kind === 'boot' ? Math.max(want, soThrSceneMaxTokens(s)) : (want || opts.maxTokens);
+        opts.maxTokens = rq.kind === 'boot' ? Math.max(want, soThrSceneMaxTokens(s)) : soThrSceneMaxTokens(s);
         if (rq.kind === 'sum') {   // 只读手机
             opts.history = [];
             if (!opts.usePreset) opts.systemText = String(rq.system == null ? '' : rq.system);
@@ -36364,34 +36450,68 @@ function soThrWeiyuDeps(o) {
     return d;
 }
 // 💬 从故事里找人（ENABLE_THR_WEIYU_FIND；spec 2026-11-21-weiyu-add-contact-design.md §6）：这一趟 find 请求实际带上的文字，块拿它核对名单里的
-// 每一个名字（不在里面 = 不列出）并截出处。floors = 主聊天里会发出去的楼（非系统楼、剥机制块；n = 楼号 = 聊天里的下标），与 soThrSceneHistory
-// 同一条规矩：「读最近几楼」为 0 → 一楼都不带；神谕自己的路 + 大于 0 → 只留最后那几楼；跟预设走 → 全部交出（预设自己裁）。
-// 只认故事楼层（Prince 2026-11-21「只发故事正文」）：角色卡、世界书里才有的人一律不列——手动添加照样能加他们。
+// 每一个名字（不在里面 = 不列出）并截出处。floors = 主聊天里会发出去的楼（n = 楼号 = 聊天里的下标），读法就是发出去的那一份（soThrMainRows +
+// soThrStoryOpts，同 soThrSceneHistory 的手机那一支）：「读最近几楼」为 0 → 一楼都不带；神谕自己的路 + 大于 0 → 只留最后那几楼；跟预设走 →
+// 全部交出（预设自己裁）。两条路都照「读取隐藏楼层」；神谕路照「应用正则」；实时路照引擎那样每楼过一遍 ST 正则（soThrShapeHistory 的深度：
+// 历史后面还有玩家那一格 → 最新一楼 = 1；引擎没载入 = 原文）。
+// 剧情资料（2026-11-29 Prince：总结也是故事——柏宝书藏掉旧楼时这是找到早先人物的唯一办法）= 不带楼号的一项放在最前（最新的楼优先当出处）：
+// 神谕路 = 系统提示词末尾那三段（soThrStorySections）；实时路 = 这一趟照原样跟着走的小白X 那一格（THEATER_PARK_MAIN_KEEP）和柏宝书那几格的正文。
+// 角色卡、世界书里才有的人照旧一律不列（Prince 2026-11-21「只发故事正文」）——手动添加照样能加他们。
 // 纯读，绝不抛（出错 = 空）。
 function soThrWeiyuFindSource() {
     let ctx = null;
     try { ctx = getCtx() || {}; } catch (e) { ctx = {}; }
     const s = getSettings();
+    let usePreset = false;
+    try { usePreset = !!soThrUsePreset(s, ctx); } catch (e) { usePreset = false; }
     let floors = [];
     if (!soThrDepthNone(s && s.contextDepth)) {
-        const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
-        chat.forEach((m, i) => { if (m && !m.is_system && typeof m.mes === 'string') floors.push({ n: i, text: stripMechanismBlocks(m.mes) }); });
-        let usePreset = false;
-        try { usePreset = !!soThrUsePreset(s, ctx); } catch (e) { usePreset = false; }
+        let rows = [];
+        try { rows = soThrMainRows(ctx, undefined, soThrStoryOpts(s, usePreset)); } catch (e) { rows = []; }
         const depth = Number(s && s.contextDepth);
-        if (!usePreset && Number.isFinite(depth) && depth > 0) floors = floors.slice(-depth);
+        if (!usePreset && Number.isFinite(depth) && depth > 0) rows = rows.slice(-depth);
+        let rx = null;
+        if (usePreset) {
+            const m = (soThrMods && Object.hasOwn(soThrMods, 'regex')) ? soThrMods.regex : regexEngine;
+            rx = (m && typeof m.getRegexedString === 'function') ? m : null;
+        }
+        floors = rows.map((r, i) => {
+            let text = r.text;
+            if (rx) {
+                try {
+                    const out = rx.getRegexedString(text, r.role === 'user' ? THEATER_REGEX_PLACEMENT.USER_INPUT : THEATER_REGEX_PLACEMENT.AI_OUTPUT, { isPrompt: true, depth: rows.length - i });
+                    if (typeof out === 'string') text = out;
+                } catch (e) { /* 这一楼用原文（同引擎） */ }
+            }
+            return { n: r.n, text };
+        });
     }
+    let mem = '';
+    try { mem = usePreset ? soThrWeiyuFindSlots(ctx) : soThrStorySections(ctx); } catch (e) { mem = ''; }
+    if (mem) floors.unshift({ text: mem });
     return { floors };
 }
+// 实时路：这一趟照原样跟着走的剧情资料槽（小白X 那一格 + 柏宝书那几格）此刻的正文，拼成一段（没有 = ''）。只读 ST 的扩展提示词表。
+function soThrWeiyuFindSlots(ctx) {
+    const reg = ctx && ctx.extensionPrompts && typeof ctx.extensionPrompts === 'object' ? ctx.extensionPrompts : null;
+    if (!reg) return '';
+    const keys = Object.keys(reg).filter((k) => THEATER_PARK_MAIN_KEEP.includes(k) || k.startsWith('baibai_book_'));
+    return keys.map((k) => (reg[k] && typeof reg[k].value === 'string' ? reg[k].value.trim() : '')).filter(Boolean).join('\n\n');
+}
 // 💬 从故事里找人：find 这一趟（只它）只带 找人的请求 + 故事楼层 + 玩家那一格，不管小剧场的世界书设置是什么。
-// 神谕自己的路：系统 = 块的那一句（不拼 soThrSceneSoSystem 的角色卡、世界书两段；同 sum 那一趟的写法）。
+// 神谕自己的路：系统 = 块的那一句（不拼 soThrSceneSoSystem 的角色卡、世界书两段；同 sum 那一趟的写法）+ 末尾运行概要 / 柏宝书 / 小白X
+//（soThrStorySections，同场景的位置；2026-11-29 Prince：总结也是故事正文；都空 = 只有那一句）。
 // 跟酒馆预设走：请求由 ST 照预设拼——ST 的世界书扫描换成一份空的神谕世界书（引擎选项 wi，与实时请求 L2 同形：引擎因此不跑 ST 的扫描、
 // 照旧挪开主线的世界书和作者注释）；角色卡是预设自己拼进去的（卡片字段、宏、人设），这条路去不掉——名单核对只认楼层，卡里才有的人照样不列。
 // 别的 kind 原样返回，一个键都不动。
 function soThrWeiyuFindOpts(rq, opts) {
     if (!rq || rq.kind !== 'find' || !opts || typeof opts !== 'object') return;
-    if (!opts.usePreset) opts.systemText = String(rq.system == null ? '' : rq.system);
-    else opts.wi = () => ({ before: '', after: '' });
+    if (!opts.usePreset) {
+        let sec = '';
+        try { sec = soThrStorySections(getCtx()); } catch (e) { sec = ''; }
+        const sys = String(rq.system == null ? '' : rq.system);
+        opts.systemText = sec ? sys + '\n\n' + sec : sys;
+    } else opts.wi = () => ({ before: '', after: '' });
 }
 
 /* —— 💬 世界用语 · 起名（ENABLE_THR_WEIYU_WORDS_AI；spec 2026-11-18-world-wording-design.md §7.1 / §7.4；plan Task 13 + addendum S7-1 … S7-6）——
@@ -36460,17 +36580,13 @@ function soThrWeiyuSyncEveryOn() { return ENABLE_THR_WEIYU_SYNC_EVERY && soThrWe
  * 回复前面；它前面紧挨着的是玩家引出它的那一句 = 放在那一句前面。历史 = 小剧场今天发的那一份（soThrSceneHistory 的主线那一支：非系统楼、
  * 剥机制块、神谕路按「读最近几楼」裁，预设路全给、由预设自己排）。裁剩的历史里分隔线前面一楼都没有（全是手机没跟上的）/ 根本不带历史 =
  * 不放分隔线，块用「上文的剧情，手机都还没跟上」那一版开头。只在旗开、n ≥ 2 时有；别处一个字节都不动。 */
-// 小剧场此刻会发的主线历史（soThrSceneHistory 主线那一支的同一条规矩），每条带它在 ctx.chat 里的下标。→ { hist, idx }。
+// 小剧场此刻会发的主线历史（soThrSceneHistory 手机那一支：own = true），每条带它在 ctx.chat 里的下标。→ { hist, idx }。
+// 同一个读者（soThrMainRows + soThrStoryOpts）：正则 / 隐藏楼层改了发出去的历史，这里跟着改，分隔线不会悄悄掉（2026-11-29）。
 function soThrWeiyuSyncWindow(ctx, s, usePreset) {
     if (soThrDepthNone(s && s.contextDepth)) return { hist: [], idx: [] };
-    const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
-    const hist = [];
-    const idx = [];
-    chat.forEach((m, i) => {
-        if (!m || m.is_system || typeof m.mes !== 'string') return;
-        hist.push({ role: m.is_user ? 'user' : 'assistant', name: typeof m.name === 'string' ? m.name : '', text: stripMechanismBlocks(m.mes) });
-        idx.push(i);
-    });
+    const rows = soThrMainRows(ctx, undefined, soThrStoryOpts(s, usePreset));
+    const hist = rows.map((r) => ({ role: r.role, name: r.name, text: r.text }));
+    const idx = rows.map((r) => r.n);
     const depth = Number(s && s.contextDepth);
     const trim = (!usePreset && Number.isFinite(depth) && depth > 0) ? depth : 0;
     return trim ? { hist: hist.slice(-trim), idx: idx.slice(-trim) } : { hist, idx };
@@ -47320,12 +47436,30 @@ async function buildWorldInfoSplit(forceMode, extraScanText, opts) {
  */
 const MVU_UPDATE_TAG = /\[mvu_update\]/i;
 
+// 世界书条目标题归一（全扩展唯一读标题的口子）：有的做卡工具把 comment 存成数组（["核心引擎规则"]）/ 数字 / 对象，
+// 酒馆导入原样照抄、自己的界面也照用；旧写法 e.comment.trim() 在数组上直接抛错 → 整本书的条目列表空白。
+// · 字符串 → trim（与旧写法逐字节相同）· 数字 / 布尔 → String() 再 trim
+// · 数组 → 逐项（嵌套数组展开；跳过 null / 对象 / 空白项）转字符串，用英文逗号「,」连起来再 trim——与 JS 的
+//   String(数组) 同一个连接符，也就是酒馆世界书编辑器标题框里显示的那串、MVU 拿 [mvu_update] 去测时看到的那串；
+//   单项数组 = 那一项本身。· 对象 / null / undefined → ''。
+// 调用方自己补「（无标题）」。模型看到的标题、应用时比对的标题都经这里，所以两边永远是同一串。可单测。
+function wiEntryTitleText(e) {
+    const flat = (v, depth) => {
+        if (v == null) return '';
+        if (typeof v === 'string') return v;
+        if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return String(v);
+        if (Array.isArray(v) && depth < 8) return v.map((x) => flat(x, depth + 1)).filter((x) => x.trim()).join(',');
+        return '';
+    };
+    try { return flat(e == null ? null : e.comment, 0).trim(); } catch (_) { return ''; }
+}
+
 // 条目级判据：这条世界书条目是不是 [mvu_update] 机制规则（标题带标签即算）。
 // 'char' / 'all' 两条路径拿得到条目对象 —— 直接按标题剔除，比 stripMvuRuleContents 的
 // 内容比对可靠：那边比的是【展宏后】的规则文本，而这两条路径喂的是【原始未展宏】内容，
 // 规则里只要有 {{user}} 之类的宏就对不上、机制规则整段泄进普通/参谋提示词（2026-07-26 实测）。
 function isMvuRuleEntry(e) {
-    return !!e && MVU_UPDATE_TAG.test(String(e.comment || ''));
+    return !!e && MVU_UPDATE_TAG.test(wiEntryTitleText(e));
 }
 
 // Enumerate every enabled, constant [mvu_update] entry from the raw active
@@ -47356,7 +47490,7 @@ async function collectMvuRuleContents(modIn) {
         const entries = book && book.entries ? Object.values(book.entries) : [];
         for (const e of entries) {
             if (!e || e.constant !== true || e.disable) continue;
-            if (!MVU_UPDATE_TAG.test(e.comment || '')) continue;
+            if (!MVU_UPDATE_TAG.test(wiEntryTitleText(e))) continue;
             let content = typeof e.content === 'string' ? e.content : '';
             try { content = ctx.substituteParams(content); } catch (_) { /* leave raw */ }
             content = content.trim();
@@ -47631,7 +47765,7 @@ function lbEntryType(e) {
 
 function lbFormatEntry(e) {
     const uid = e.uid;
-    const title = (e.comment && e.comment.trim()) ? e.comment.trim() : '（无标题）';
+    const title = wiEntryTitleText(e) || '（无标题）';
     const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(', ') : '';
     const keys2 = Array.isArray(e.keysecondary) ? e.keysecondary.filter(Boolean).join(', ') : '';
     const pos = LB_POSITION_LABEL[Number(e.position)] || String(e.position ?? '');
@@ -47939,7 +48073,7 @@ async function buildBldScanWiText(s, scanList) {
             const entries = Object.values(data.entries)
                 .filter((e) => e && active[name].has(Number(e.uid)) && !e.disable && typeof e.content === 'string' && e.content.trim())
                 .filter((e) => !(fedWholeBook || (sel instanceof Set && sel.has(e.uid))))          // 已在 bldContextText 里 → 剔除
-                .filter((e) => !/\[mvu_update\]/i.test(String(e.comment || '')))                   // 机制规则不进工坊
+                .filter((e) => !/\[mvu_update\]/i.test(wiEntryTitleText(e)))                   // 机制规则不进工坊
                 .sort((a, b) => (Number(a.displayIndex ?? a.uid) - Number(b.displayIndex ?? b.uid)));
             if (entries.length) blocks.push(`=== 世界书：${name}（关键词命中 ${entries.length} 条）===\n` + entries.map(lbFormatEntry).join('\n\n'));
         }
@@ -48090,6 +48224,8 @@ function applyFieldsToEntry(entry, fields) {
         if (!(k in LB_FIELD_COERCE)) continue;            // ignore unknown fields
         const val = LB_FIELD_COERCE[k](raw);
         if ((k === 'order' || k === 'position' || k === 'depth') && Number.isNaN(val)) continue;
+        // 标题存成数组 / 数字的条目：模型只是把看到的同一个标题原样回写 → 不动它（绝不悄悄把数组压成字符串）；真改了名才写字符串。
+        if (k === 'comment' && entry.comment != null && typeof entry.comment !== 'string' && val.trim() === wiEntryTitleText(entry)) continue;
         entry[k] = val;
     }
 }
@@ -48271,7 +48407,7 @@ function buildLbCatalog(books, selMap, opts) {
             if (on) checked++;
             const lamp = lbEntryLamp(e).label;
             const group = (e.group != null && String(e.group).trim()) ? String(e.group).trim() : '—';
-            const title = (e.comment && String(e.comment).trim()) ? String(e.comment).trim() : '（无标题）';
+            const title = wiEntryTitleText(e) || '（无标题）';
             const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(',') : '';
             const body = entryPreviewText(e.content, slice) || '（空）';
             lines.push('    · uid=' + e.uid + ' ' + (on ? '✔已勾' : '✖未勾') + ' ' + lamp +
@@ -48415,7 +48551,7 @@ function lbEngineSearch(books, keywords, opts) {
             if (matched.length) {
                 matchedEntries.push({
                     book: b.name, uid: e.uid,
-                    title: (e.comment && String(e.comment).trim()) ? String(e.comment).trim() : '（无标题）',
+                    title: wiEntryTitleText(e) || '（无标题）',
                     matched, excerpts,
                 });
             }
@@ -48464,7 +48600,7 @@ function lbEngineFetch(books, fetches) {
             const e = (target.entries || []).find((x) => Number(x.uid) === uid);
             items.push({
                 book: target.name, uid,
-                title: (e && e.comment && String(e.comment).trim()) ? String(e.comment).trim() : '（无标题）',
+                title: wiEntryTitleText(e) || '（无标题）',
                 content: String(e && e.content != null ? e.content : ''),
             });
         }
@@ -48508,7 +48644,7 @@ function lbResolveSelectPlan(selects, books, currentSel) {
     for (const b of list) {
         const uids = (b.entries || []).map((e) => Number(e.uid));
         const titles = {};
-        for (const e of (b.entries || [])) titles[Number(e.uid)] = (e.comment && String(e.comment).trim()) ? String(e.comment).trim() : '（无标题）';
+        for (const e of (b.entries || [])) titles[Number(e.uid)] = wiEntryTitleText(e) || '（无标题）';
         byName[b.name] = { uids, titles };
     }
     const cur = currentSel || {};
@@ -49238,9 +49374,9 @@ function lbOpVerdict(op, booksMap, scope, opts) {
         // B4 同名转编辑（精确同标题、trim 归一、不模糊）：目标书已有同名条目 → 转成对该 uid 的 edit，避免建重复条目。
         if (collapseCreate && comment) {
             for (const [uidKey, e] of Object.entries(data.entries)) {
-                if (e && String(e.comment || '').trim() === comment) {
+                if (e && wiEntryTitleText(e) === comment) {
                     const uid = e.uid != null ? e.uid : Number(uidKey);
-                    const cm = String(e.comment || '').trim();
+                    const cm = wiEntryTitleText(e);
                     return { ok: true, action, kind: 'edit', book: named, uid,
                         label: `改 uid=${uid}${cm ? `「${cm}」` : ''}`,
                         note: `同名条目已存在，已转为编辑 uid=${uid}`,
@@ -49269,7 +49405,7 @@ function lbOpVerdict(op, booksMap, scope, opts) {
     const data = booksMap[tgt.book];
     const uid = op.uid;
     const entry = data.entries[uid];
-    const cm = String((entry && entry.comment) || '').trim();
+    const cm = wiEntryTitleText(entry);
     const retargetNote = tgt.note || '';
     const constWarn = (entry && entry.constant) ? constWarnText : '';   // T2-lite：改动常驻条目示警（不禁用、只提醒）
 
@@ -49350,7 +49486,7 @@ async function applyLorebookOps(ops, opts) {
             entry.preventRecursion = true;
             applyFieldsToEntry(entry, op.fields);
             if (v.setConstant) entry.constant = true;   // B6 无键自动常驻（判定在 lbOpVerdict）
-            results.push({ ok: true, action: 'create', label: `新增「${entry.comment || '(无标题)'}」(uid=${entry.uid})`, note: v.note, warn: v.warn });
+            results.push({ ok: true, action: 'create', label: `新增「${wiEntryTitleText(entry) || '(无标题)'}」(uid=${entry.uid})`, note: v.note, warn: v.warn });
             touched.add(v.book);
         } else if (v.kind === 'delete') {
             if (typeof mod.deleteWorldInfoEntry === 'function') await mod.deleteWorldInfoEntry(data, v.uid, { silent: true });
@@ -49861,15 +49997,16 @@ function resolveEntryUidByTitle(data, title) {
     const list = Object.values(entries).filter((e) => e && typeof e === 'object' && e.uid != null);
     const uidOf = (e) => { const n = Number(e.uid); return Number.isFinite(n) ? n : null; };
     // ① 精确
-    for (const e of list) if (String(e.comment == null ? '' : e.comment) === rawTitle) return uidOf(e);
+    const titleOf = (e) => (typeof e.comment === 'string' ? e.comment : wiEntryTitleText(e));   // 字符串原样（逐字节同旧），其余形状归一
+    for (const e of list) if (titleOf(e) === rawTitle) return uidOf(e);
     // ② 归一
     const nt = bldNormTitle(rawTitle);
     if (!nt) return null;
-    const norm = list.filter((e) => bldNormTitle(e.comment) === nt);
+    const norm = list.filter((e) => bldNormTitle(titleOf(e)) === nt);
     if (norm.length) return uidOf(norm[0]);
     // ③ 唯一子串包含（歧义 = 失败保险）
     const contain = list.filter((e) => {
-        const nc = bldNormTitle(e.comment);
+        const nc = bldNormTitle(titleOf(e));
         return nc && (nc.includes(nt) || nt.includes(nc));
     });
     if (contain.length === 1) return uidOf(contain[0]);
@@ -52366,7 +52503,7 @@ function deleteFixBundle(name) {
 // 纯函数：选中的条目里是否含至少一条 [mvu_update] 变量规则条目（按 comment 匹配，复用 MVU_UPDATE_TAG）。
 // WYSIWYG 提醒用：精选模式下一条规则都没选时，诊断可能不准。entries = 选中条目对象数组。
 function diagSelHasRules(entries) {
-    return (Array.isArray(entries) ? entries : []).some((e) => e && MVU_UPDATE_TAG.test(e.comment || ''));
+    return (Array.isArray(entries) ? entries : []).some((e) => e && MVU_UPDATE_TAG.test(wiEntryTitleText(e)));
 }
 
 // 纯函数：ST 扫描结果 allActivatedEntries（Set<entry> 或数组）-> { 书名: Set<uid> }。
@@ -68356,6 +68493,9 @@ const SO_TIDY_PLANS = {
             { name: 'fixc-keepdrop-head', sel: (r) => soTidyPrevHead(r.querySelector('#so-fixc-keep'), 'so-fix-targets-head'), hints: 1, rename: { kind: 'text', key: 'fixcKeepDrop' }, q: { key: 'fixc-keepdrop' } },
             '#so-fixc-keep', '#so-fixc-drop',
             { sel: '#so-fixc-minchars', rename: { kind: 'label', key: 'fixcMinchars' } },
+            // 「额外模型解析」兼容框是全局设置（fixWaitForMvu），自定义模板的写入也走它（runCustomTask → fixRunJoin → awaitFixMvuBoundary）——
+            // 原框只在「去 AI 味」页，用自定义的人看不到：这里放一份镜像（改它 = 改原框）。
+            { mirror: '#so-fix-wait-mvu', key: 'fixc-wait-mvu', label: 'fixWaitMvu', line: 'fixWaitMvuHelp' },
         ] },
     ],
     diag: [
@@ -68431,7 +68571,10 @@ function soTidyRefresh(root) {
         for (const [k, b] of st.tabs.btns) { const on = String(k === v); if (b.getAttribute('aria-selected') !== on) b.setAttribute('aria-selected', on); }
         for (const [k, l] of st.tabs.leads) { const h = k !== v; if (l.hidden !== h) l.hidden = h; }
     }
-    for (const m of st.mirrors) if (m.input.value !== m.orig.value && m.input.ownerDocument.activeElement !== m.input) m.input.value = m.orig.value;
+    for (const m of st.mirrors) {
+        if (m.input.type === 'checkbox') { if (m.input.checked !== m.orig.checked) m.input.checked = m.orig.checked; continue; }   // 勾选框镜像（自定义页的「额外模型解析」）
+        if (m.input.value !== m.orig.value && m.input.ownerDocument.activeElement !== m.input) m.input.value = m.orig.value;
+    }
     const gone = (r) => !r || r.hidden || (r.style && r.style.display === 'none');
     for (const s of st.secs) {
         const h = s.rows.length > 0 && s.rows.every(gone);
@@ -68557,16 +68700,21 @@ function soTidyBar(root, plan) {
             const label = mk('label', 'so-check so-lb-check so-tidy-mirror');
             const input = doc.createElement('input');
             input.type = e.orig.type || 'number';
+            const box = input.type === 'checkbox';   // 勾选框镜像：同步 checked（勾选框在字前面，同其它勾选行）
             for (const a of ['min', 'max', 'step', 'placeholder', 'title']) if (e.orig.hasAttribute(a)) input.setAttribute(a, e.orig.getAttribute(a));
             if (e.orig.style && e.orig.style.width) input.style.width = e.orig.style.width;
             input.dataset.soMirror = it.key;
-            input.value = e.orig.value;
-            label.append(mk('span', '', soTidyT(it.label)), input);
+            if (box) input.checked = e.orig.checked; else input.value = e.orig.value;
+            if (box) label.append(input, mk('span', '', soTidyT(it.label)));
+            else label.append(mk('span', '', soTidyT(it.label)), input);
             input.addEventListener('change', () => {
-                e.orig.value = input.value;
+                if (box) e.orig.checked = input.checked; else e.orig.value = input.value;
                 e.orig.dispatchEvent(new Ev('change', { bubbles: true }));
             });
-            e.orig.addEventListener('change', () => { if (input.value !== e.orig.value) input.value = e.orig.value; });
+            e.orig.addEventListener('change', () => {
+                if (box) { if (input.checked !== e.orig.checked) input.checked = e.orig.checked; }
+                else if (input.value !== e.orig.value) input.value = e.orig.value;
+            });
             st.mirrors.push({ input, orig: e.orig });
             e.shown = label;
             const out = [label];
@@ -73073,8 +73221,9 @@ function openCuration(name, seedRows, owner) {
 // Guarantee the modal's structure inline, independent of the external stylesheet.
 function applyCurationChrome(modal) {
     const set = (sel, css) => { const el = modal.querySelector(sel); if (el) el.style.cssText += ';' + css; };
-    // TBW spec C · C1（ENABLE_THEME_TOKENS）：同一批字面量改读令牌、兜底 = 原值（令牌在今天三档下都没声明 → 像素不变）。
-    // 已知缺陷照留（像素规则）：这条内联底色让浅色档的策展卡也是深色——记账给 Prince，不在这里修；浅色档因此【不许】声明 --so-cur-surface。
+    // TBW spec C · C1（ENABLE_THEME_TOKENS）：同一批字面量改读令牌、兜底 = 原值（深色 / 跟随酒馆不声明这些令牌 → 像素不变）。
+    // 浅色档（2026-11-27 修）：style.css 的 `body.so-skin-light #so-cur-card` 在这张卡上声明 --so-cur-surface / --so-border / --so-warn-*，
+    // 这里的内联令牌就读成浅底（精选卡与挑选卡同一副骨架）；别的档不声明 → 兜底 = 原值、像素不变。旗关时内联是字面量 → 浅色档仍是深卡。
     const tk = ENABLE_THEME_TOKENS;
     modal.style.cssText +=
         ';position:absolute;inset:0;top:0;left:0;right:0;bottom:0;z-index:50;' +
@@ -75543,7 +75692,7 @@ async function populateBuilderEntries() {
         try {
             const data = mod ? await mod.loadWorldInfo(name) : null;
             if (data && data.entries) {
-                entries = Object.values(data.entries)
+                entries = Object.values(data.entries).filter((e) => e && typeof e === 'object')   // 空 / 坏条目不进排序（否则整本书列不出来）
                     .sort((a, b) => (Number(a.displayIndex ?? a.uid) - Number(b.displayIndex ?? b.uid)));
                 loadOk = true;
             }
@@ -75592,24 +75741,28 @@ async function populateBuilderEntries() {
         }
         const sel = bldEntryFilter[name];   // Set（显式选择）| null（= 全部启用的）
         for (const e of entries) {
-            // 1.82.0：null 态下禁用条目渲染成【未勾选】——勾选框显示的就是发出去的（bldPickFedEntries 同一口径）。
-            const checked = sel instanceof Set ? sel.has(e.uid) : !e.disable;
-            const title = (e.comment && e.comment.trim()) ? e.comment.trim() : '（无标题）';
-            const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(', ') : '';
-            const typeKey = e.disable ? 'off' : (e.constant ? 'blue' : 'green');
-            const row = document.createElement('label');
-            row.className = 'so-lb-ent';
-            row.dataset.book = name;
-            row.dataset.hay = `${grouped ? name + ' ' : ''}${e.uid} ${title} ${keys}`.toLowerCase();
-            row.dataset.type = typeKey;
-            // 体积读数（1.82.0）：这一条真发出去要多少 token，建行时算一次挂在行上（同 1.62.0 世界书选择器）。
-            row.dataset.tok = String(lbEntryTokenCost(e));
-            row.innerHTML = `<input type="checkbox" data-uid="${e.uid}"${checked ? ' checked' : ''}>` +
-                `<span class="so-lb-ent-type so-lb-type-${typeKey}"></span>` +
-                `<span class="so-lb-ent-uid">#${e.uid}</span><span class="so-lb-ent-title"></span>`;
-            row.querySelector('.so-lb-ent-title').textContent = title;
-            row.querySelector('input').addEventListener('change', (ev) => toggleBldEntry(name, e.uid, ev.target.checked));
-            list.appendChild(row);
+            try {   // 一条坏条目（标题 / 字段形状怪）只跳过它自己，整本书照样列出来
+                // 1.82.0：null 态下禁用条目渲染成【未勾选】——勾选框显示的就是发出去的（bldPickFedEntries 同一口径）。
+                const checked = sel instanceof Set ? sel.has(e.uid) : !e.disable;
+                const title = wiEntryTitleText(e) || '（无标题）';
+                const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(', ') : '';
+                const typeKey = e.disable ? 'off' : (e.constant ? 'blue' : 'green');
+                const row = document.createElement('label');
+                row.className = 'so-lb-ent';
+                row.dataset.book = name;
+                row.dataset.hay = `${grouped ? name + ' ' : ''}${e.uid} ${title} ${keys}`.toLowerCase();
+                row.dataset.type = typeKey;
+                // 体积读数（1.82.0）：这一条真发出去要多少 token，建行时算一次挂在行上（同 1.62.0 世界书选择器）。
+                row.dataset.tok = String(lbEntryTokenCost(e));
+                row.innerHTML = `<input type="checkbox" data-uid="${e.uid}"${checked ? ' checked' : ''}>` +
+                    `<span class="so-lb-ent-type so-lb-type-${typeKey}"></span>` +
+                    `<span class="so-lb-ent-uid">#${e.uid}</span><span class="so-lb-ent-title"></span>`;
+                row.querySelector('.so-lb-ent-title').textContent = title;
+                row.querySelector('input').addEventListener('change', (ev) => toggleBldEntry(name, e.uid, ev.target.checked));
+                list.appendChild(row);
+            } catch (err) {
+                console.warn('[Story Oracle] 跳过一条无法显示的世界书条目：', name, e && e.uid, err);
+            }
         }
     }
     const f = win.querySelector('#so-bld-ent-filter');
@@ -75947,7 +76100,7 @@ async function populateLorebookEntries() {
         try {
             const data = mod ? await mod.loadWorldInfo(name) : null;
             if (data && data.entries) {
-                entries = Object.values(data.entries)
+                entries = Object.values(data.entries).filter((e) => e && typeof e === 'object')   // 空 / 坏条目不进排序（否则整本书列不出来）
                     .sort((a, b) => (Number(a.displayIndex ?? a.uid) - Number(b.displayIndex ?? b.uid)));
                 loadOk = true;
             }
@@ -75993,29 +76146,33 @@ async function populateLorebookEntries() {
         }
         const sel = lbEntryFilter[name];   // Set | null (= all)
         for (const e of entries) {
-            const checked = !(sel instanceof Set) || sel.has(e.uid);
-            const title = (e.comment && e.comment.trim()) ? e.comment.trim() : '（无标题）';
-            const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(', ') : '';
-            const row = document.createElement('label');
-            row.className = 'so-lb-ent';
-            row.dataset.book = name;
-            row.dataset.hay = `${grouped ? name + ' ' : ''}${e.uid} ${title} ${keys}`.toLowerCase();
-            row.dataset.type = e.disable ? 'off' : (e.constant ? 'blue' : 'green');
-            // 体积读数（1.62.0）：这一条真发出去要多少 token，建行时算一次挂在行上。
-            // 汇总行按勾选态求和读它 —— 否则每次勾选都得重读整本书。
-            row.dataset.tok = String(lbEntryTokenCost(e));
-            row.innerHTML = `<input type="checkbox" data-uid="${e.uid}"${checked ? ' checked' : ''}>` +
-                `<span class="so-lb-ent-type so-lb-type-${e.disable ? 'off' : (e.constant ? 'blue' : 'green')}"></span>` +
-                `<span class="so-lb-ent-uid">#${e.uid}</span><span class="so-lb-ent-title"></span>` +
-                `<span class="so-lb-ent-preview"></span>`;
-            row.querySelector('.so-lb-ent-title').textContent = title;
-            // 内容预览（开关在 .so-lb-show-preview 上；textContent 不走 innerHTML —— raw lore 绝不当 HTML 解析）。
-            const prevEl = row.querySelector('.so-lb-ent-preview');
-            const prevText = entryPreviewText(e.content);
-            prevEl.textContent = prevText || '（空条目）';
-            if (!prevText) prevEl.classList.add('is-empty');
-            row.querySelector('input').addEventListener('change', (ev) => toggleLbEntry(name, e.uid, ev.target.checked));
-            list.appendChild(row);
+            try {   // 一条坏条目（标题 / 字段形状怪）只跳过它自己，整本书照样列出来
+                const checked = !(sel instanceof Set) || sel.has(e.uid);
+                const title = wiEntryTitleText(e) || '（无标题）';
+                const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(', ') : '';
+                const row = document.createElement('label');
+                row.className = 'so-lb-ent';
+                row.dataset.book = name;
+                row.dataset.hay = `${grouped ? name + ' ' : ''}${e.uid} ${title} ${keys}`.toLowerCase();
+                row.dataset.type = e.disable ? 'off' : (e.constant ? 'blue' : 'green');
+                // 体积读数（1.62.0）：这一条真发出去要多少 token，建行时算一次挂在行上。
+                // 汇总行按勾选态求和读它 —— 否则每次勾选都得重读整本书。
+                row.dataset.tok = String(lbEntryTokenCost(e));
+                row.innerHTML = `<input type="checkbox" data-uid="${e.uid}"${checked ? ' checked' : ''}>` +
+                    `<span class="so-lb-ent-type so-lb-type-${e.disable ? 'off' : (e.constant ? 'blue' : 'green')}"></span>` +
+                    `<span class="so-lb-ent-uid">#${e.uid}</span><span class="so-lb-ent-title"></span>` +
+                    `<span class="so-lb-ent-preview"></span>`;
+                row.querySelector('.so-lb-ent-title').textContent = title;
+                // 内容预览（开关在 .so-lb-show-preview 上；textContent 不走 innerHTML —— raw lore 绝不当 HTML 解析）。
+                const prevEl = row.querySelector('.so-lb-ent-preview');
+                const prevText = entryPreviewText(e.content);
+                prevEl.textContent = prevText || '（空条目）';
+                if (!prevText) prevEl.classList.add('is-empty');
+                row.querySelector('input').addEventListener('change', (ev) => toggleLbEntry(name, e.uid, ev.target.checked));
+                list.appendChild(row);
+            } catch (err) {
+                console.warn('[Story Oracle] 跳过一条无法显示的世界书条目：', name, e && e.uid, err);
+            }
         }
     }
     const f = win.querySelector('#so-lb-entries-filter');
@@ -76665,7 +76822,7 @@ async function populateDiagWiEntries() {
         try {
             const data = mod ? await mod.loadWorldInfo(name) : null;
             if (data && data.entries) {
-                entries = Object.values(data.entries)
+                entries = Object.values(data.entries).filter((e) => e && typeof e === 'object')   // 空 / 坏条目不进排序（否则整本书列不出来）
                     .sort((a, b) => (Number(a.displayIndex ?? a.uid) - Number(b.displayIndex ?? b.uid)));
             }
         } catch (e) { /* leave empty */ }
@@ -76707,20 +76864,24 @@ async function populateDiagWiEntries() {
         }
         const set = diagEntrySel[name];   // Set（精选模型：未选即未勾，无 null=全选惯例）
         for (const e of entries) {
-            const checked = (set instanceof Set) && set.has(Number(e.uid));
-            const title = (e.comment && e.comment.trim()) ? e.comment.trim() : '（无标题）';
-            const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(', ') : '';
-            const row = document.createElement('label');
-            row.className = 'so-lb-ent';
-            row.dataset.book = name;
-            row.dataset.hay = `${grouped ? name + ' ' : ''}${e.uid} ${title} ${keys}`.toLowerCase();
-            row.dataset.type = e.disable ? 'off' : (e.constant ? 'blue' : 'green');
-            row.innerHTML = `<input type="checkbox" data-uid="${e.uid}"${checked ? ' checked' : ''}>` +
-                `<span class="so-lb-ent-type so-lb-type-${e.disable ? 'off' : (e.constant ? 'blue' : 'green')}"></span>` +
-                `<span class="so-lb-ent-uid">#${e.uid}</span><span class="so-lb-ent-title"></span>`;
-            row.querySelector('.so-lb-ent-title').textContent = title;
-            row.querySelector('input').addEventListener('change', (ev) => toggleDiagEntry(name, Number(e.uid), ev.target.checked));
-            list.appendChild(row);
+            try {   // 一条坏条目（标题 / 字段形状怪）只跳过它自己，整本书照样列出来
+                const checked = (set instanceof Set) && set.has(Number(e.uid));
+                const title = wiEntryTitleText(e) || '（无标题）';
+                const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(', ') : '';
+                const row = document.createElement('label');
+                row.className = 'so-lb-ent';
+                row.dataset.book = name;
+                row.dataset.hay = `${grouped ? name + ' ' : ''}${e.uid} ${title} ${keys}`.toLowerCase();
+                row.dataset.type = e.disable ? 'off' : (e.constant ? 'blue' : 'green');
+                row.innerHTML = `<input type="checkbox" data-uid="${e.uid}"${checked ? ' checked' : ''}>` +
+                    `<span class="so-lb-ent-type so-lb-type-${e.disable ? 'off' : (e.constant ? 'blue' : 'green')}"></span>` +
+                    `<span class="so-lb-ent-uid">#${e.uid}</span><span class="so-lb-ent-title"></span>`;
+                row.querySelector('.so-lb-ent-title').textContent = title;
+                row.querySelector('input').addEventListener('change', (ev) => toggleDiagEntry(name, Number(e.uid), ev.target.checked));
+                list.appendChild(row);
+            } catch (err) {
+                console.warn('[Story Oracle] 跳过一条无法显示的世界书条目：', name, e && e.uid, err);
+            }
         }
     }
     const f = win.querySelector('#so-diag-entries-filter');
@@ -76967,22 +77128,26 @@ async function populateWiCustomEntries() {
         }
         const set = selMap[name];
         for (const e of entries) {
-            const checked = (set instanceof Set) && set.has(Number(e.uid));
-            const title = (e.comment && e.comment.trim()) ? e.comment.trim() : '（无标题）';
-            const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(', ') : '';
-            const type = e.disable ? 'off' : (e.constant ? 'blue' : 'green');
-            const row = document.createElement('label');
-            row.className = 'so-lb-ent';
-            row.dataset.book = name;
-            row.dataset.hay = `${grouped ? name + ' ' : ''}${e.uid} ${title} ${keys}`.toLowerCase();
-            row.dataset.type = type;
-            row.dataset.tok = String(wiCustomEntryCost(e));
-            row.innerHTML = `<input type="checkbox" data-uid="${e.uid}"${checked ? ' checked' : ''}>` +
-                `<span class="so-lb-ent-type so-lb-type-${type}"></span>` +
-                `<span class="so-lb-ent-uid">#${e.uid}</span><span class="so-lb-ent-title"></span>`;
-            row.querySelector('.so-lb-ent-title').textContent = title;
-            row.querySelector('input').addEventListener('change', toggleWiCustomEntry);
-            list.appendChild(row);
+            try {   // 一条坏条目（标题 / 字段形状怪）只跳过它自己，整本书照样列出来
+                const checked = (set instanceof Set) && set.has(Number(e.uid));
+                const title = wiEntryTitleText(e) || '（无标题）';
+                const keys = Array.isArray(e.key) ? e.key.filter(Boolean).join(', ') : '';
+                const type = e.disable ? 'off' : (e.constant ? 'blue' : 'green');
+                const row = document.createElement('label');
+                row.className = 'so-lb-ent';
+                row.dataset.book = name;
+                row.dataset.hay = `${grouped ? name + ' ' : ''}${e.uid} ${title} ${keys}`.toLowerCase();
+                row.dataset.type = type;
+                row.dataset.tok = String(wiCustomEntryCost(e));
+                row.innerHTML = `<input type="checkbox" data-uid="${e.uid}"${checked ? ' checked' : ''}>` +
+                    `<span class="so-lb-ent-type so-lb-type-${type}"></span>` +
+                    `<span class="so-lb-ent-uid">#${e.uid}</span><span class="so-lb-ent-title"></span>`;
+                row.querySelector('.so-lb-ent-title').textContent = title;
+                row.querySelector('input').addEventListener('change', toggleWiCustomEntry);
+                list.appendChild(row);
+            } catch (err) {
+                console.warn('[Story Oracle] 跳过一条无法显示的世界书条目：', name, e && e.uid, err);
+            }
         }
     }
     const f = win.querySelector('#so-wic-entries-filter');

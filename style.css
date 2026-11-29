@@ -3672,6 +3672,10 @@ body.so-skin-light :is(.so-knowledge-dialog, .so-big-summary-dialog) .so-local-d
    神谕气泡不是 .mes → 在这里补上，免得对白出现两层引号。 */
 #so-window .so-msg.so-thr-fid .so-content.mes_text q::before,
 #so-window .so-msg.so-thr-fid .so-content.mes_text q::after { content: none; }
+/* 所有神谕气泡（普通 / 参谋 / 世界书 / 诊断 / 校正卡 / 小剧场）：开着「应用正则」时正文走 ST 的 messageFormatting，
+   对白“…”被包进 <q>，浏览器又自己加一层引号 → 显示成 ""“心之核””。上面那条只管 IF 气泡，这条管全部。 */
+#so-window .so-content q::before,
+#so-window .so-content q::after { content: none; }
 /* 🎬 长 IF（ENABLE_THR_LONG_PLAY）：IF 行上的 ✏️ / 🗑（同 📥 的样子）+ 输入框上方的长度条（一行 4 px 条 + 小字；提醒那一行可换行）。 */
 .so-thr-if-rename, .so-thr-if-delete { flex: 0 0 auto; min-width: 30px; min-height: 34px; border: 0; background: transparent; color: var(--so-control-ink, var(--SmartThemeBodyColor, #e6e6e6)); opacity: 0.55; cursor: pointer; }
 .so-thr-if-rename:hover { opacity: 1; color: var(--so-accent); }
@@ -4486,8 +4490,10 @@ body.so-skin-light #so-fixwarn-card {
 
 /* 卡内按钮自带钉死的浅色文字（1.27.1 为恒深色卡而钉），子元素的显式 color 不会被上面那条
    卡级覆盖继承 —— 浅色档下就是浅字压浅底、按钮直接隐形。故一并翻深。
-   注意 #so-autowarn-ok 不在此列：它是白字压红底（!important），任何皮肤下都正确。 */
-body.so-skin-light .so-cur-btn,
+   注意 #so-autowarn-ok 不在此列：它是白字压红底（!important），任何皮肤下都正确。
+   .so-cur-btn 只在策展卡里翻（2026-11-27）：附加参数卡的「完成」也是 .so-cur-btn，而那张卡在浅色档仍是深底 + 浅字，
+   不收窄它就是深字压深底（1.10:1）。 */
+body.so-skin-light #so-cur-card .so-cur-btn,
 body.so-skin-light #so-autowarn-btns button,
 body.so-skin-light #so-fixwarn-btns button {
     color: #1f2430;
@@ -4503,20 +4509,19 @@ body.so-skin-light #so-fixwarn-btns button {
 body.so-skin-light .so-cur-disabled {
     color: #952323;
 }
-/* 🎚 挑选窗口 × 浅色档（Task 10 跟进，2026-11-16）：它借策展卡的骨架，applyCurationChrome 的内联底色让卡在任何档下都是深的，
-   而浅色档把卡上的字翻成深色 → 深底深字几乎看不见。只给挑选卡：浅色档下它是一座「深色档」小岛（浅字 + 深色档自己的那几个变量值），
-   与深色档里看到的一样。共用的策展卡不在这里改（它在浅色档下的样子由 Prince 定）。深色档 / 跟随主题档没有任何新规则。 */
-body.so-skin-light #so-cur-card.so-live-pick-card {
-    color: var(--so-cur-ink, #e6e6e6);
-    --SmartThemeBodyColor: #e6e6e6;
-    --SmartThemeBorderColor: rgba(255, 255, 255, 0.12);
-    --SmartThemeQuoteColor: #8ab4f8;
-    --SmartThemeCheckboxTickColor: #1f2430;
-    --so-ink: 255, 255, 255;
-    --so-field: rgba(0, 0, 0, 0.32);
+/* 策展卡（精选一份 + 挑选实时预设条目，两者同一副骨架）× 浅色档（2026-11-27，玩家报「深底深字、看不清」）：
+   applyCurationChrome 把卡的底色【内联】成 var(--so-cur-surface, #1b1d23)，内联压过上面那条 background-color: #f7f8fa ——
+   卡一直是深的，而上面几条已把字翻成深色 → 深底深字 1.09:1。修法 = 给内联样式本来就在读的令牌赋浅色档的值，
+   只赋在这张卡上（附加参数 / 场景 / 微谕卡也读 --so-cur-surface，它们在浅色档仍是深卡 + 浅字，不能跟着变）。
+   提醒框（#so-cur-warn 内联、.so-live-warn）读 --so-warn-ink / -rgb：浅底上用深琥珀，8a5600 同 --so-thr-warn-ink。
+   深色 / 跟随酒馆 / 蓝玻璃 / 配合背景都不经过这条，像素不变。ENABLE_THEME_TOKENS = false 时内联是字面量，这条无效（旗恒开）。
+   挑选卡从前的「深色小岛」规则已删：卡变浅之后它会把浅字压到浅底上（1.17:1）。 */
+body.so-skin-light #so-cur-card {
+    --so-cur-surface: #f7f8fa;
+    --so-border: rgba(0, 0, 0, 0.14);
+    --so-warn-ink: #8a5600;
+    --so-warn-rgb: 170, 110, 0;
 }
-body.so-skin-light #so-cur-card.so-live-pick-card .so-cur-btn { color: var(--so-cur-ink, #e6e6e6); }
-body.so-skin-light #so-cur-card.so-live-pick-card .so-cur-disabled { color: var(--so-cur-danger, #e89a9a); }
 
 /* ==================== 世界书「智能选条」助手（ENABLE_LB_SMART_SELECT，2026-08-08）==================== */
 /* 🪄 入口按钮：同 .so-lb-mini 家族，用世界书强调色点亮。 */
@@ -5282,6 +5287,9 @@ body.so-skin-aero .so-local-dialog {
     --so-cur-field: #f8fdff;
     --so-cur-muted: #4e6e80;
     --so-cur-danger: #8a3030;
+    /* 浅卡上的提醒框（策展卡 / 挑选卡 / 附加参数，2026-11-27）：没声明时退到深卡用的淡金 #f0d28a，压在 #f0fbff 上 1.33:1。 */
+    --so-warn-ink: #7a4b00;
+    --so-warn-rgb: 170, 110, 0;
     --so-on-accent: #fff;
     --so-highlight: #fff;
     --so-shadow-rgb: 18, 75, 106;
