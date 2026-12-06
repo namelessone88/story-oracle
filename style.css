@@ -1687,7 +1687,8 @@ body.so-skin-light :is(.so-knowledge-dialog, .so-big-summary-dialog) .so-local-d
 #so-diag-bar {
     --so-lb-accent: var(--so-diag-accent);
     display: none;
-    flex: 0 0 auto;
+    flex: 0 1 auto;   /* 可收缩（2026-12-04）：长提示词把输入框撑到窗口一半时，本栏让位、栏内滚动，发送行不被挤出窗口 */
+    min-height: 0;
     flex-direction: column;
     gap: 6px;
     padding: 9px 12px;
@@ -1718,7 +1719,8 @@ body.so-skin-light :is(.so-knowledge-dialog, .so-big-summary-dialog) .so-local-d
 #so-fix-bar {
     --so-lb-accent: var(--so-fix-accent);
     display: none;
-    flex: 0 0 auto;
+    flex: 0 1 auto;   /* 同诊断栏：可收缩，发送行永远留在窗口里 */
+    min-height: 0;
     flex-direction: column;
     gap: 6px;
     padding: 9px 12px;
@@ -3555,7 +3557,7 @@ body.so-skin-light :is(.so-knowledge-dialog, .so-big-summary-dialog) .so-local-d
 #so-window { --so-bld-accent: color-mix(in srgb, var(--so-accent) 45%, #b07cc6 55%); }
 #so-builder-btn.so-bld-active { color: var(--so-bld-accent); background-color: color-mix(in srgb, var(--so-bld-accent) 16%, transparent); opacity: 1; }
 #so-window.so-bld-on #so-header { background: linear-gradient(180deg, color-mix(in srgb, var(--so-bld-accent) 22%, transparent), transparent); }
-#so-bld-bar { --so-lb-accent: var(--so-bld-accent); display: none; flex: 0 0 auto; flex-direction: column; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255,255,255,0.1)); background: color-mix(in srgb, var(--so-bld-accent) 7%, transparent); max-height: 50%; overflow-y: auto; }
+#so-bld-bar { --so-lb-accent: var(--so-bld-accent); display: none; flex: 0 1 auto; min-height: 0; flex-direction: column; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255,255,255,0.1)); background: color-mix(in srgb, var(--so-bld-accent) 7%, transparent); max-height: 50%; overflow-y: auto; }
 #so-window.so-bld-on #so-bld-bar { display: flex; }
 #so-window.so-settings-open #so-bld-bar { display: none; }
 /* 草稿部分 chips 行：一排可点亮的部分标签（BUILDER_SECTIONS）。 */
@@ -3581,6 +3583,13 @@ body.so-skin-light :is(.so-knowledge-dialog, .so-big-summary-dialog) .so-local-d
 #so-bld-card { display: flex; flex-direction: column; max-height: 40vh; border: 1px solid color-mix(in srgb, var(--so-bld-accent) 55%, transparent); border-radius: 8px; padding: 6px 8px; gap: 4px; }
 #so-bld-card .so-bld-card-body { overflow-y: auto; white-space: pre-wrap; font-size: 12px; }
 #so-bld-card .so-bld-card-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+/* 🗑 删除汇总 = 中性钮（同 .so-fwd-discard 的理由）：不能和「🔨 生成」一样醒目；底、阴影、字色三样都接管。 */
+#so-bld-card .so-bld-del {
+    background: rgba(var(--so-ink), 0.08); background-image: none; box-shadow: none;
+    border-color: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    color: var(--SmartThemeBodyColor, #e6e6e6);
+}
+#so-bld-card .so-bld-del:hover:not(:disabled) { background: rgba(var(--so-ink), 0.14); filter: none; }
 
 /* 角色工坊：章节说明（? 按钮 + 移动端可用的图例面板） */
 #so-bld-chips-help { border: 1px solid color-mix(in srgb, var(--so-bld-accent) 55%, transparent); border-radius: 50%; width: 16px; height: 16px; line-height: 13px; padding: 0; font-size: 11px; cursor: pointer; background: transparent; color: inherit; opacity: .7; vertical-align: 1px; }
@@ -3594,7 +3603,9 @@ body.so-skin-light :is(.so-knowledge-dialog, .so-big-summary-dialog) .so-local-d
 #so-theater-btn.so-thr-active { color: var(--so-accent); background-color: rgba(var(--so-ink), 0.12); opacity: 1; }
 #so-theater-btn.so-thr-blocked { opacity: 0.35; cursor: not-allowed; }
 /* 小剧场栏：照其他模式栏的骨架（只在 .so-thr-on 时显示、设置面板打开时让位）。 */
-#so-thr-bar { display: none; flex: 0 0 auto; flex-direction: column; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255,255,255,0.1)); background: rgba(var(--so-ink), 0.03); max-height: 50%; overflow-y: auto; }
+/* 小剧场栏与工坊栏：可收缩 + min-height:0（2026-12-04 修）。栏和输入框各自最多占窗口一半，两个加起来再加标题栏就超了——
+   不肯收缩时被挤出窗口的是底下的输入框和发送键（手机上长提示词必现）。现在栏先让位、在栏内滚动。 */
+#so-thr-bar { display: none; flex: 0 1 auto; min-height: 0; flex-direction: column; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255,255,255,0.1)); background: rgba(var(--so-ink), 0.03); max-height: 50%; overflow-y: auto; }
 #so-window.so-thr-on #so-thr-bar { display: flex; }
 #so-window.so-settings-open #so-thr-bar { display: none; }
 .so-thr-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -4530,12 +4541,12 @@ body.so-skin-light #so-cur-card {
 
 /* overlay 骨架：同 #so-fixsel（inset:0 覆盖 #so-window、居中、遮罩 + 模糊）——恒可达逃生（✕ + 点遮罩关闭）。
    🌐 模板广场的两张卡（#so-fixhub / #so-fixshare，1.86.0）逐字同一骨架，并进这一条（遮罩只引用一次 --so-scrim）。 */
-#so-smartsel, #so-fixhub, #so-fixshare {
+#so-smartsel, #so-fixhub, #so-fixshare, #so-vh {
     display: none; position: absolute; inset: 0; z-index: 60;
     align-items: center; justify-content: center; padding: 16px; box-sizing: border-box;
     background: var(--so-scrim); backdrop-filter: blur(4px);
 }
-#so-smartsel.open, #so-fixhub.open, #so-fixshare.open { display: flex; }
+#so-smartsel.open, #so-fixhub.open, #so-fixshare.open, #so-vh.open { display: flex; }
 /* 卡片跟随主题（工作卡语义，非警告卡）：底色/边框/字色都走主题变量——绝不钉死浅色低对比（1.45.0 教训）。 */
 #so-smartsel-card {
     display: flex; flex-direction: column; width: 100%; max-width: 560px; max-height: 100%; min-height: 0;
@@ -4644,6 +4655,49 @@ body.so-skin-light #so-cur-card {
     padding: 6px 8px; border-radius: 6px; background: var(--so-field); overscroll-behavior: contain;
 }
 #so-fixhub-foot { flex: 0 0 auto; }
+
+/* ==================== ▶ 破限视频教程（2026-12-04）==================== */
+/* 键：预设块勾选行「?」左边 + 拒答 / 空回复提示后面。工作件，跟随主题（强调色描边 + 淡底）。窄屏藏时长、键加高好点。 */
+#so-window .so-vh-btn {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 3px 10px; box-sizing: border-box;
+    border-radius: 999px; border: 1px solid color-mix(in srgb, var(--so-accent) 70%, transparent);
+    background: color-mix(in srgb, var(--so-accent) 12%, transparent); color: var(--so-accent);
+    font: inherit; font-size: 0.78em; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer;
+}
+#so-window .so-vh-btn:hover { background: color-mix(in srgb, var(--so-accent) 22%, transparent); }
+#so-window .so-vh-btn:focus-visible { outline: 2px solid var(--so-accent); outline-offset: 1px; }
+#so-window .so-vh-len { opacity: 0.8; font-variant-numeric: tabular-nums; }
+#so-window .so-vh-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 8px; }
+#so-window .so-vh-hint { font-size: 0.82em; opacity: 0.85; }
+@media (max-width: 600px) {
+    #so-window .so-pb .so-vh-len { display: none; }
+    #so-window .so-vh-btn { min-height: 34px; }
+}
+/* 播放层 #so-vh：遮罩骨架并在 #so-smartsel / #so-fixhub 那一条里（inset:0 盖住窗口、遮罩 + 模糊；✕ 恒在屏内 + 点遮罩关闭）；卡片跟随主题。 */
+#so-vh-card {
+    display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 720px; max-height: 100%; min-height: 0;
+    box-sizing: border-box; border-radius: 12px; border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    background-color: var(--SmartThemeBlurTintColor, #1b1d23);
+    backdrop-filter: blur(calc(var(--SmartThemeBlurStrength, 10px) + 4px));
+    box-shadow: 0 20px 50px -12px rgba(var(--so-shadow-rgb, 0, 0, 0), 0.7); padding: 12px 14px;
+    color: var(--SmartThemeBodyColor, #e6e6e6);
+}
+#so-vh-head { font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 0 0 auto; }   /* 含逃生 ✕，不被压缩 */
+#so-vh-head button.so-iconbtn { background: transparent; border: 0; padding: 0; font: inherit; color: inherit; }   /* 真 <button>（键盘可达）——去掉酒馆给按钮的底色，与别的卡上的 div 版 ✕ 一个样 */
+#so-vh-head button.so-iconbtn:hover { background-color: rgba(var(--so-ink), 0.09); }
+#so-vh-body { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+#so-vh-video { display: block; flex: 0 0 auto; width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; }
+#so-vh .so-vh-fail a { color: var(--so-accent); }
+#so-vh .so-vh-jumphead { font-size: 0.8em; font-weight: 600; opacity: 0.75; margin-top: 2px; }
+#so-vh .so-vh-chapters { display: flex; flex-direction: column; gap: 6px; }
+#so-vh .so-vh-chapter {
+    display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 10px; box-sizing: border-box; text-align: left;
+    border-radius: 9px; border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)); background: rgba(var(--so-ink), 0.04);
+    color: var(--SmartThemeBodyColor, #e6e6e6); font: inherit; font-size: 0.88em; cursor: pointer;
+}
+#so-vh .so-vh-chapter:hover { border-color: var(--so-accent); }
+#so-vh .so-vh-chapter:focus-visible { outline: 2px solid var(--so-accent); outline-offset: 1px; }
+#so-vh .so-vh-t { color: var(--so-accent); font-variant-numeric: tabular-nums; min-width: 2.6em; }
 
 /* [TBW-C C7] 🌐 主题广场（ENABLE_THEME_HUB；样稿 C-11 / C-12 / C-13）：同一张卡多两枚页签 + 一块主题页；旗关这些元素都不存在。 */
 .so-fixhub-tabs { display: flex; gap: 8px; flex: 0 0 auto; }
